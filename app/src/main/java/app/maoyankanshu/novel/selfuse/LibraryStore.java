@@ -60,7 +60,7 @@ public final class LibraryStore {
     }
 
     /** Prefix of the long multi-page welcome body; used to detect outdated seed text. */
-    private static final String WELCOME_BODY_MARKER = "【阅笺使用说明】";
+    private static final String WELCOME_BODY_MARKER = "【翊读使用说明】";
 
     private void initSeedIfNeeded() {
         if (!prefs.contains(KEY)) {

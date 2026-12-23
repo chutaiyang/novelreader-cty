@@ -365,11 +365,11 @@ class LibraryStoreTest {
         store.fullBodyDecodeCount = 0
 
         // Production get() runs these migrations before booksForListing on main shell.
-        store.migrateLegacySeedAuthor("阅笺", "使用说明")
+        store.migrateLegacySeedAuthor("翊读", "使用说明")
         store.migrateWelcomeSeedBody(
-            "阅笺",
+            "翊读",
             "使用说明",
-            "【阅笺使用说明】\n\n加长的欢迎正文。",
+            "【翊读使用说明】\n\n加长的欢迎正文。",
         )
         store.fullBodyDecodeCount = 0
         val listing = store.booksForListing()
@@ -383,9 +383,9 @@ class LibraryStoreTest {
         // Seed author upgraded without loading user multi‑MB body during migration listing.
         val seed = store.recordById(store.booksForListing().first { it.title == "使用说明" }.id)
         assertNotNull(seed)
-        assertEquals("阅笺", seed!!.author)
+        assertEquals("翊读", seed!!.author)
         val seedBody = store.byId(seed.id)!!.text
-        assertTrue(seedBody.contains("【阅笺使用说明】"))
+        assertTrue(seedBody.contains("【翊读使用说明】"))
     }
 
     @Test

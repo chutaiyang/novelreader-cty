@@ -27,8 +27,8 @@ data class PaperThemeOption(
 fun paperThemeOptions(): List<PaperThemeOption> = listOf(
     PaperThemeOption(
         id = ReaderPreferences.THEME_PAPER,
-        swatch = Color(0xFFFAF7F0),
-        ink = Color(0xFF372D23),
+        swatch = Color(0xFFF3EFFA),
+        ink = Color(0xFF2F2A3A),
     ),
     PaperThemeOption(
         id = ReaderPreferences.THEME_WHITE,
@@ -130,9 +130,9 @@ fun readerPalette(theme: Int): ReaderPalette = when (theme) {
         onBar = Color(0xFFEDEDED),
     )
     else -> ReaderPalette(
-        // THEME_PAPER and unknown → warm cream paper
-        background = Color(0xFFFAF7F0),
-        onBackground = Color(0xFF372D23),
+        // THEME_PAPER and unknown → light lavender paper
+        background = Color(0xFFF3EFFA),
+        onBackground = Color(0xFF2F2A3A),
         muted = Color(0xFF757575),
         bar = Color(0xFF262626),
         onBar = Color(0xFFDDDDDD),

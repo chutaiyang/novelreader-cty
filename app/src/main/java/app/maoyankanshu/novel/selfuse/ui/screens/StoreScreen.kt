@@ -83,7 +83,7 @@ fun StoreScreen(
         }
 
         item {
-            // Browser download → Share / Open with → 阅笺 (no Download-folder hunt).
+            // Browser download → Share / Open with → 翊读 (no Download-folder hunt).
             val shareTipTitle = stringResource(R.string.store_share_import_title)
             val shareTipBody = stringResource(R.string.store_share_import_body)
             val shareTipCd = stringResource(R.string.store_share_import_cd)

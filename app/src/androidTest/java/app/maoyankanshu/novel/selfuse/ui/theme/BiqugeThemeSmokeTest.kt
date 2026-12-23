@@ -37,15 +37,15 @@ class BiqugeThemeSmokeTest {
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "阅笺",
+                        text = "翊读",
                         modifier = Modifier.semantics {
-                            contentDescription = "应用名称 阅笺"
+                            contentDescription = "应用名称 翊读"
                         },
                     )
                 }
             }
         }
-        composeRule.onNodeWithText("阅笺").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("应用名称 阅笺").assertExists()
+        composeRule.onNodeWithText("翊读").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("应用名称 翊读").assertExists()
     }
 }
