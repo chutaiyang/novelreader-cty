@@ -317,12 +317,12 @@ public final class LibraryStore {
         }
     }
 
-    public void add(String title, String author, String text) {
-        add(title, author, text, null);
+    public String add(String title, String author, String text) {
+        return add(title, author, text, null);
     }
 
     /** Adds only the new body + metadata row; existing books are never decoded/re-written. */
-    public void add(String title, String author, String text, byte[] coverBytes) {
+    public String add(String title, String author, String text, byte[] coverBytes) {
         String id = UUID.randomUUID().toString();
         writeText(id, text);
         writeCover(id, coverBytes);
@@ -331,6 +331,7 @@ public final class LibraryStore {
         StringBuilder output = metadataBuilder(raw, 160);
         appendMetadataRow(output, id, title, author, 0);
         prefs.edit().putString(KEY, output.toString()).apply();
+        return id;
     }
 
     /**
@@ -338,7 +339,7 @@ public final class LibraryStore {
      * ever materializing the body as a String. The source file is moved (rename, or
      * stream-copy fallback) into books/{id}.txt; char count is computed streaming.
      */
-    public void addFile(String title, String author, File source, byte[] coverBytes) {
+    public String addFile(String title, String author, File source, byte[] coverBytes) {
         if (source == null || !source.isFile()) {
             throw new IllegalArgumentException("source file missing");
         }
@@ -363,6 +364,7 @@ public final class LibraryStore {
         StringBuilder output = metadataBuilder(raw, 160);
         appendMetadataRow(output, id, title, author, 0);
         prefs.edit().putString(KEY, output.toString()).apply();
+        return id;
     }
 
     /** Changes display metadata without changing saved text, cover, position, or other books. */
@@ -460,6 +462,8 @@ public final class LibraryStore {
         // Regenerable outline sidecar (books/{id}.toc) dies with the book.
         File outline = new File(bookDir(), id + ".toc");
         if (outline.exists()) outline.delete();
+        File epubOutline = new File(bookDir(), id + ".outline");
+        if (epubOutline.exists()) epubOutline.delete();
         prefs.edit().putString(KEY, output.toString()).apply();
     }
 

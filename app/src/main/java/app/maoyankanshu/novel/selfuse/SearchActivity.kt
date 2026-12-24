@@ -69,6 +69,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.maoyankanshu.novel.selfuse.ui.reader.Chapter
+import app.maoyankanshu.novel.selfuse.ui.reader.ChapterIndexStore
 import app.maoyankanshu.novel.selfuse.ui.theme.BiqugeTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -297,12 +299,20 @@ private fun SearchScreen(
                                     authorEpub = authorEpub,
                                     authorTxt = authorTxt,
                                 )
-                                LibraryStore.get(context).add(
+                                val bookId = LibraryStore.get(context).add(
                                     res.title,
                                     res.author,
                                     res.text,
                                     res.coverBytes,
                                 )
+                                if (res.outline.isNotEmpty()) {
+                                    ChapterIndexStore.saveAuthoritative(
+                                        context,
+                                        bookId,
+                                        res.text,
+                                        res.outline.map { Chapter(it.title, it.start, it.level) },
+                                    )
+                                }
                                 res.title
                             } else {
                                 // Streaming transcode: O(buffer) memory even for very large TXT.

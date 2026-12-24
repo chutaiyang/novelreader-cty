@@ -48,6 +48,27 @@ public final class EpubReader {
     private static final Pattern DC_CREATOR = Pattern.compile(
             "(?is)<(?:[\\w.-]+:)?creator(?:\\s[^>]*)?>(.*?)</(?:[\\w.-]+:)?creator\\s*>");
 
+    // Block-structure patterns: paragraph/heading boundaries must survive extraction,
+    // otherwise the reader's hard-wrap unwrap glues the whole book into one blob.
+    private static final Pattern SCRIPT_REMOVE = Pattern.compile("(?is)<script[^>]*>.*?</script>");
+    private static final Pattern STYLE_REMOVE = Pattern.compile("(?is)<style[^>]*>.*?</style>");
+    private static final Pattern HEAD_REMOVE = Pattern.compile("(?is)<head\\b[^>]*>.*?</head>");
+    private static final Pattern H_OPEN = Pattern.compile("(?is)<h([1-6])\\b[^>]*>");
+    private static final Pattern H_CLOSE = Pattern.compile("(?is)</h[1-6]\\s*>");
+    private static final Pattern BLOCK_TAG = Pattern.compile(
+            "(?is)</?(?:p|div|li|ul|ol|blockquote|section|article|header|footer|aside|nav"
+                    + "|table|tr|figure|figcaption|pre|br|hr)\\b[^>]*>");
+    private static final Pattern CELL_TAG = Pattern.compile("(?is)</?(?:td|th)\\b[^>]*>");
+    private static final Pattern ANY_TAG = Pattern.compile("(?s)<[^>]+>");
+    private static final char HEADING_MARK = '\u0001';
+
+    private static final Pattern NAV_SECTION = Pattern.compile(
+            "(?is)<nav\\b[^>]*epub:type\\s*=\\s*[\"'][^\"']*toc[^\"']*[\"'][^>]*>(.*?)</nav\\s*>");
+    private static final Pattern NAV_TOKEN = Pattern.compile(
+            "(?is)<(ol|ul)\\b[^>]*>|</(ol|ul)\\s*>|<(li)\\b[^>]*>|</(li)\\s*>|<a\\b([^>]*)>(.*?)</a>");
+    private static final Pattern NCX_TOKEN = Pattern.compile(
+            "(?is)<navPoint\\b[^>]*>|</navPoint\\s*>|<content\\b([^>]*)/>|<text>(.*?)</text>");
+
     private static final Map<String, String> NAMED_ENTITIES = namedEntities();
 
     /** Max embedded cover image size (reject oversized / zip-bomb style cover refs). */
@@ -65,17 +86,56 @@ public final class EpubReader {
         public final String author;
         public final String text;
         public final byte[] coverImage;
+        /** Native TOC / heading outline (title + char offset into [text] + level); may be empty. */
+        public final List<OutlineEntry> outline;
 
         public Book(String title, String author, String text) {
-            this(title, author, text, null);
+            this(title, author, text, null, new ArrayList<>());
         }
 
         public Book(String title, String author, String text, byte[] coverImage) {
+            this(title, author, text, coverImage, new ArrayList<>());
+        }
+
+        public Book(String title, String author, String text, byte[] coverImage, List<OutlineEntry> outline) {
             this.title = title;
             this.author = author;
             this.text = text == null ? "" : text;
             this.coverImage = coverImage;
+            this.outline = outline == null ? new ArrayList<>() : outline;
         }
+    }
+
+    /** One outline node: heading title, char offset in the extracted text, hierarchy level. */
+    public static final class OutlineEntry {
+        public final String title;
+        public final int start;
+        public final int level;
+
+        public OutlineEntry(String title, int start, int level) {
+            this.title = title;
+            this.start = start;
+            this.level = level;
+        }
+    }
+
+    /** TOC row resolved to a package path. */
+    private static final class TocEntry {
+        final String href;
+        final String title;
+        final int level;
+
+        TocEntry(String href, String title, int level) {
+            this.href = href;
+            this.title = title;
+            this.level = level;
+        }
+    }
+
+    /** Per-document extraction result: paragraph lines + which lines are headings. */
+    private static final class DocBlocks {
+        final List<String> lines = new ArrayList<>();
+        final List<Integer> headingLines = new ArrayList<>();
     }
 
     private EpubReader() { }
@@ -128,21 +188,61 @@ public final class EpubReader {
             }
         }
 
-        // Spine order; each chapter is stripHtml'd (already single-\n inside).
-        // Join with one '\n' and collapse any accidental blank lines from tags.
+        // Spine order; blocks separated by blank lines so paragraph/heading boundaries
+        // survive the reader's hard-wrap unwrap. Outline from native TOC or headings.
+        Map<String, TocEntry> tocByFile = new LinkedHashMap<>();
+        for (TocEntry entry : parseToc(files, opfXml, opfPath)) {
+            if (!tocByFile.containsKey(entry.href)) tocByFile.put(entry.href, entry);
+        }
         StringBuilder result = new StringBuilder();
+        List<OutlineEntry> outline = new ArrayList<>();
         for (String chapter : chapters) {
             byte[] data = files.get(normalize(chapter));
             if (data == null) continue;
-            String cleaned = stripHtml(decodeText(data));
-            if (cleaned.isEmpty()) continue;
-            if (result.length() > 0) result.append('\n');
-            result.append(cleaned);
+            DocBlocks doc = extractDoc(decodeText(data));
+            if (doc.lines.isEmpty()) continue;
+            String joined = joinLines(doc.lines);
+            TocEntry te = tocByFile.get(normalize(chapter));
+            String title = null;
+            int level = 1;
+            int titleOffset = 0;
+            String docText = joined;
+            if (te != null) {
+                title = te.title;
+                level = te.level;
+                if (!doc.lines.get(0).equals(title)) {
+                    docText = title + "\n\n" + joined;
+                }
+            } else if (!doc.headingLines.isEmpty()) {
+                int h = doc.headingLines.get(0);
+                title = doc.lines.get(h);
+                titleOffset = lineOffset(doc, h);
+            }
+            if (result.length() > 0) result.append("\n\n");
+            int docStart = result.length();
+            result.append(docText);
+            if (title != null) {
+                outline.add(new OutlineEntry(title, docStart + titleOffset, level));
+                int prependShift = docText.length() - joined.length();
+                for (int h : doc.headingLines) {
+                    // Native TOC is authoritative: the doc's first heading is the same
+                    // chapter under a different wording — do not double-list it.
+                    if (te != null && h == doc.headingLines.get(0)) continue;
+                    int start = docStart + prependShift + lineOffset(doc, h);
+                    if (start == docStart + titleOffset) continue;
+                    outline.add(new OutlineEntry(doc.lines.get(h), start, Math.min(level + 1, 2)));
+                }
+            }
         }
-        // Guarantee "ch1\nch2" not "ch1\n\nch2" if a chapter ends/starts with a block newline.
-        String text = normalizeWhitespace(result.toString());
+        String text = result.toString().trim();
         byte[] cover = extractCoverBytes(files, opfXml, opfPath);
-        return new Book(meta[0], meta[1], text, cover);
+        return new Book(meta[0], meta[1], text, cover, outline);
+    }
+
+    private static int lineOffset(DocBlocks doc, int lineIndex) {
+        int offset = 0;
+        for (int i = 0; i < lineIndex; i++) offset += doc.lines.get(i).length() + 2;
+        return offset;
     }
 
     /**
@@ -320,15 +420,136 @@ public final class EpubReader {
         }
     }
 
-    /** Package-private for JVM tests: strip tags + decode entities (NBSP → U+0020). */
+    /**
+     * Package-private for JVM tests: block-aware plain text. Paragraphs and headings
+     * become separate lines joined by blank lines so downstream paragraph/heading
+     * detection keeps working. Entities decoded (NBSP → U+0020).
+     */
     static String stripHtml(String html) {
-        if (html == null || html.isEmpty()) return "";
-        String stripped = html
-                .replaceAll("(?is)<script[^>]*>.*?</script>", "")
-                .replaceAll("(?is)<style[^>]*>.*?</style>", "")
-                .replaceAll("(?is)<(br|/p|/div|/h[1-6]|/li)[^>]*>", "\n")
-                .replaceAll("(?s)<[^>]+>", "");
-        return normalizeWhitespace(decodeHtmlEntities(stripped));
+        return joinLines(extractDoc(html).lines);
+    }
+
+    /** minSdk 23 safe join (String.join is API 26+). */
+    private static String joinLines(List<String> lines) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < lines.size(); i++) {
+            if (i > 0) sb.append("\n\n");
+            sb.append(lines.get(i));
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Block-structure extraction: heading tags mark heading lines, block tags become
+     * line boundaries, inline tags vanish, table cells become spaces.
+     */
+    private static DocBlocks extractDoc(String html) {
+        DocBlocks doc = new DocBlocks();
+        if (html == null || html.isEmpty()) return doc;
+        String s = SCRIPT_REMOVE.matcher(html).replaceAll("");
+        s = STYLE_REMOVE.matcher(s).replaceAll("");
+        s = HEAD_REMOVE.matcher(s).replaceAll("");
+        s = H_OPEN.matcher(s).replaceAll("\n" + HEADING_MARK);
+        s = H_CLOSE.matcher(s).replaceAll(HEADING_MARK + "\n");
+        s = BLOCK_TAG.matcher(s).replaceAll("\n");
+        s = CELL_TAG.matcher(s).replaceAll(" ");
+        s = ANY_TAG.matcher(s).replaceAll("");
+        s = decodeHtmlEntities(s);
+        for (String rawLine : s.split("\n")) {
+            boolean heading = rawLine.indexOf(HEADING_MARK) >= 0;
+            String line = rawLine.replace(HEADING_MARK, ' ')
+                    .replaceAll("[ \\t]+", " ")
+                    .trim();
+            if (line.isEmpty()) continue;
+            if (heading) doc.headingLines.add(doc.lines.size());
+            doc.lines.add(line);
+        }
+        return doc;
+    }
+
+    /** Native TOC: EPUB3 nav first, EPUB2 NCX fallback. Package-private for tests. */
+    static List<TocEntry> parseToc(Map<String, byte[]> files, String opf, String opfPath) {
+        List<TocEntry> entries = new ArrayList<>();
+        if (opf == null || opfPath == null) return entries;
+        String navHref = null;
+        String ncxHref = null;
+        Matcher items = ITEM_TAG.matcher(opf);
+        while (items.find()) {
+            Map<String, String> attr = attributes(items.group(1));
+            String href = attr.get("href");
+            if (href == null) continue;
+            String resolved = resolve(opfPath, href);
+            String props = attr.get("properties");
+            String media = attr.get("media-type");
+            if (props != null && props.toLowerCase(Locale.ROOT).contains("nav")) navHref = resolved;
+            if (media != null && media.toLowerCase(Locale.ROOT).contains("dtbncx")) ncxHref = resolved;
+            if (ncxHref == null && href.toLowerCase(Locale.ROOT).endsWith(".ncx")) ncxHref = resolved;
+        }
+        if (navHref != null && files.containsKey(navHref)) {
+            entries = parseNavToc(decodeText(files.get(navHref)), navHref);
+        }
+        if (entries.isEmpty() && ncxHref != null && files.containsKey(ncxHref)) {
+            entries = parseNcxToc(decodeText(files.get(ncxHref)), ncxHref);
+        }
+        return entries;
+    }
+
+    private static List<TocEntry> parseNavToc(String xml, String navPath) {
+        List<TocEntry> entries = new ArrayList<>();
+        Matcher section = NAV_SECTION.matcher(xml == null ? "" : xml);
+        if (!section.find()) return entries;
+        Matcher token = NAV_TOKEN.matcher(section.group(1));
+        int depth = 0;
+        int liDepth = 0;
+        boolean inLi = false;
+        while (token.find()) {
+            if (token.group(1) != null) {
+                depth++;
+            } else if (token.group(2) != null) {
+                depth = Math.max(0, depth - 1);
+            } else if (token.group(3) != null) {
+                liDepth = Math.max(0, depth - 1);
+                inLi = true;
+            } else if (token.group(4) != null) {
+                inLi = false;
+            } else if (token.group(5) != null && inLi) {
+                String href = attributes(token.group(5)).get("href");
+                String title = cleanInline(token.group(6));
+                if (href != null && !title.isEmpty()) {
+                    entries.add(new TocEntry(resolve(navPath, href), title, Math.min(liDepth, 2)));
+                }
+            }
+        }
+        return entries;
+    }
+
+    private static List<TocEntry> parseNcxToc(String xml, String ncxPath) {
+        List<TocEntry> entries = new ArrayList<>();
+        Matcher token = NCX_TOKEN.matcher(xml == null ? "" : xml);
+        java.util.ArrayDeque<String[]> stack = new java.util.ArrayDeque<>();
+        while (token.find()) {
+            String whole = token.group();
+            if (whole.startsWith("</navPoint")) {
+                String[] frame = stack.poll();
+                if (frame != null && frame[0] != null && frame[1] != null && !frame[1].isEmpty()) {
+                    entries.add(new TocEntry(frame[0], frame[1], Math.min(stack.size(), 2)));
+                }
+            } else if (whole.startsWith("<navPoint")) {
+                stack.push(new String[] { null, null });
+            } else if (token.group(1) != null) {
+                String src = attributes(token.group(1)).get("src");
+                String[] top = stack.peek();
+                if (src != null && top != null) top[0] = resolve(ncxPath, src);
+            } else if (token.group(2) != null) {
+                String[] top = stack.peek();
+                if (top != null && top[1] == null) top[1] = cleanInline(token.group(2));
+            }
+        }
+        return entries;
+    }
+
+    private static String cleanInline(String raw) {
+        return normalizeWhitespace(decodeHtmlEntities(ANY_TAG.matcher(raw == null ? "" : raw).replaceAll("")));
     }
 
     /** Package-private for JVM tests: named / decimal / hex entities. */

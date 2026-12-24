@@ -57,4 +57,20 @@ class ChapterIndexStoreTest {
         val b = ChapterIndexStore.signature(sampleText + "x")
         assertTrue(a != b)
     }
+
+    @Test
+    fun authoritativeOutlineWinsOverRegexScan() {
+        val cache = tempFolder.newFile("book.toc")
+        val outline = tempFolder.newFile("book.outline")
+        val plain = "没有章节标题的纯正文内容。"
+        // Regex cache would yield the single fallback node.
+        val regex = ChapterIndexStore.loadFrom(cache, plain)
+        assertEquals(1, regex.size)
+        val native = listOf(Chapter("卷一", 0, 0), Chapter("第一章", 3, 1))
+        ChapterIndexStore.saveAuthoritativeTo(outline, plain, native)
+        assertEquals(native, ChapterIndexStore.loadFiles(outline, cache, plain))
+        // Signature mismatch (text changed) falls back to regex cache/scan.
+        val changed = plain + "追加"
+        assertEquals(ChapterIndex.findChapters(changed), ChapterIndexStore.loadFiles(outline, cache, changed))
+    }
 }

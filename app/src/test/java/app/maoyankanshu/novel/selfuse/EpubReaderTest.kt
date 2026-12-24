@@ -17,6 +17,13 @@ import java.util.zip.ZipOutputStream
  */
 class EpubReaderTest {
 
+    private val CONTAINER = """<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>"""
+
     @Test
     fun decodeText_utf8Bom() {
         val body = "UTF-8 BOM 正文"
@@ -109,7 +116,13 @@ class EpubReaderTest {
     @Test
     fun stripHtml_entitiesAndBlockTags() {
         val html = "<p>A&amp;B&quot;C&quot;</p><br/><div>Line&lt;two&gt;</div>"
-        assertEquals("A&B\"C\"\nLine<two>", EpubReader.stripHtml(html))
+        assertEquals("A&B\"C\"\n\nLine<two>", EpubReader.stripHtml(html))
+    }
+
+    @Test
+    fun stripHtml_paragraphsAndHeadingsKeepBoundaries() {
+        val html = "<h1>第一章 标题</h1><p>段落一。</p><p>段落二。</p>"
+        assertEquals("第一章 标题\n\n段落一。\n\n段落二。", EpubReader.stripHtml(html))
     }
 
     @Test
@@ -175,8 +188,8 @@ class EpubReaderTest {
         )
         val text = EpubReader.read(ByteArrayInputStream(zip))
         assertTrue("spine order", text.indexOf("第一") < text.indexOf("第二"))
-        assertFalse("no blank line between chapters", text.contains("\n\n"))
-        assertEquals("第一\n第二", text)
+        assertTrue("blank line between chapters", text.contains("\n\n"))
+        assertEquals("第一\n\n第二", text)
     }
 
     @Test
@@ -421,6 +434,118 @@ class EpubReaderTest {
         }
         assertTrue(ex.message?.contains("file too large") == true)
         assertTrue(ex.message?.contains("32MB") == true)
+    }
+
+    @Test
+    fun read_navTocProvidesOutlineWithLevels() {
+        val zip = zipOf(
+            listOf(
+                "META-INF/container.xml" to CONTAINER,
+                "OEBPS/content.opf" to """
+                    <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                      <manifest>
+                        <item id="c1" href="chap1.xhtml" media-type="application/xhtml+xml"/>
+                        <item id="c2" href="chap2.xhtml" media-type="application/xhtml+xml"/>
+                        <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+                      </manifest>
+                      <spine><itemref idref="c1"/><itemref idref="c2"/></spine>
+                    </package>
+                """.trimIndent(),
+                "OEBPS/nav.xhtml" to """
+                    <html xmlns:epub="http://www.idpf.org/2007/ops"><body>
+                    <nav epub:type="toc"><ol>
+                      <li><a href="chap1.xhtml">卷一 起始</a>
+                        <ol><li><a href="chap2.xhtml">第一章 少年</a></li></ol>
+                      </li>
+                    </ol></nav></body></html>
+                """.trimIndent(),
+                "OEBPS/chap1.xhtml" to "<h1>不同标题</h1><p>正文一。</p>",
+                "OEBPS/chap2.xhtml" to "<p>正文二。</p>",
+            ),
+        )
+        val book = EpubReader.readBook(ByteArrayInputStream(zip))
+        assertEquals(2, book.outline.size)
+        assertEquals("卷一 起始", book.outline[0].title)
+        assertEquals(0, book.outline[0].level)
+        assertEquals(0, book.outline[0].start)
+        assertEquals("第一章 少年", book.outline[1].title)
+        assertEquals(1, book.outline[1].level)
+        assertEquals(book.text.indexOf("第一章 少年"), book.outline[1].start)
+        assertTrue(book.text.contains("卷一 起始\n\n不同标题\n\n正文一。"))
+        assertTrue(book.text.contains("第一章 少年\n\n正文二。"))
+    }
+
+    @Test
+    fun read_ncxTocFallbackWithNesting() {
+        val zip = zipOf(
+            listOf(
+                "META-INF/container.xml" to CONTAINER,
+                "OEBPS/content.opf" to """
+                    <package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+                      <manifest>
+                        <item id="c1" href="chap1.xhtml" media-type="application/xhtml+xml"/>
+                        <item id="c2" href="chap2.xhtml" media-type="application/xhtml+xml"/>
+                        <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+                      </manifest>
+                      <spine><itemref idref="c1"/><itemref idref="c2"/></spine>
+                    </package>
+                """.trimIndent(),
+                "OEBPS/toc.ncx" to """
+                    <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap>
+                      <navPoint id="n1"><navLabel><text>卷一</text></navLabel><content src="chap1.xhtml"/>
+                        <navPoint id="n2"><navLabel><text>第一章</text></navLabel><content src="chap2.xhtml"/></navPoint>
+                      </navPoint>
+                    </navMap></ncx>
+                """.trimIndent(),
+                "OEBPS/chap1.xhtml" to "<p>正文一。</p>",
+                "OEBPS/chap2.xhtml" to "<p>正文二。</p>",
+            ),
+        )
+        val book = EpubReader.readBook(ByteArrayInputStream(zip))
+        assertEquals(2, book.outline.size)
+        assertEquals("卷一", book.outline[0].title)
+        assertEquals(0, book.outline[0].level)
+        assertEquals("第一章", book.outline[1].title)
+        assertEquals(1, book.outline[1].level)
+        assertEquals(book.text.indexOf("第一章\n\n"), book.outline[1].start)
+    }
+
+    @Test
+    fun read_headingFallbackOutlineWhenNoToc() {
+        val zip = zipOf(
+            listOf(
+                "META-INF/container.xml" to CONTAINER,
+                "OEBPS/content.opf" to """
+                    <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                      <manifest>
+                        <item id="c1" href="chap1.xhtml" media-type="application/xhtml+xml"/>
+                        <item id="c2" href="chap2.xhtml" media-type="application/xhtml+xml"/>
+                      </manifest>
+                      <spine><itemref idref="c1"/><itemref idref="c2"/></spine>
+                    </package>
+                """.trimIndent(),
+                "OEBPS/chap1.xhtml" to "<h2>第三章 重逢</h2><p>正文一。</p>",
+                "OEBPS/chap2.xhtml" to "<p>无标题正文。</p>",
+            ),
+        )
+        val book = EpubReader.readBook(ByteArrayInputStream(zip))
+        assertEquals(1, book.outline.size)
+        assertEquals("第三章 重逢", book.outline[0].title)
+        assertEquals(0, book.outline[0].start)
+        assertTrue(book.text.startsWith("第三章 重逢\n\n正文一。"))
+        assertTrue(book.text.endsWith("无标题正文。"))
+    }
+
+    private fun zipOf(files: List<Pair<String, String>>): ByteArray {
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zip ->
+            for ((name, content) in files) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(content.toByteArray(StandardCharsets.UTF_8))
+                zip.closeEntry()
+            }
+        }
+        return baos.toByteArray()
     }
 
     private fun buildEpub(

@@ -46,6 +46,8 @@ object LocalBookImport {
         val text: String,
         /** Optional EPUB cover bytes (JPEG/PNG/…); null for TXT or missing cover. */
         val coverBytes: ByteArray? = null,
+        /** EPUB native TOC / heading outline; empty for TXT. */
+        val outline: List<EpubReader.OutlineEntry> = emptyList(),
     )
 
     /**
@@ -90,6 +92,7 @@ object LocalBookImport {
         var title = name
         var author = if (epub) authorEpub else authorTxt
         var coverBytes: ByteArray? = null
+        var outline: List<EpubReader.OutlineEntry> = emptyList()
         try {
             if (epub) {
                 val book = EpubReader.readBook(boundedStream)
@@ -100,6 +103,7 @@ object LocalBookImport {
                 val embeddedAuthor = book.author?.trim().orEmpty()
                 if (embeddedAuthor.isNotEmpty()) author = embeddedAuthor
                 coverBytes = book.coverImage
+                outline = book.outline
             } else {
                 content = readText(boundedStream)
             }
@@ -114,6 +118,7 @@ object LocalBookImport {
             author = author,
             text = content,
             coverBytes = coverBytes,
+            outline = outline,
         )
     }
 
