@@ -20,15 +20,25 @@ import java.util.zip.ZipInputStream;
  * Decodes chapter bytes via UTF-8/UTF-16 BOM, UTF-16 XML signature, or XML {@code encoding=},
  * then strips tags and HTML entities (including NBSP). Pure Java — minSdk 23 + JVM unit tests.
  *
- * <p>{@link ZipInputStream} expansion is capped at {@link #MAX_BYTES} (32 MiB) per entry and
- * total uncompressed — same limit / {@link IllegalArgumentException} message as
- * {@code LocalBookImport}.
+ * <p>Retained text/metadata is capped at {@link #MAX_RETAINED_BYTES} (512 MiB) with a
+ * {@link #MAX_BYTES} per-entry guard; total streamed bytes are capped at
+ * {@link #MAX_STREAM_BYTES}. Illustrations and fonts are skipped (only a small
+ * cover-candidate allowance is retained), so illustrated EPUBs far larger than
+ * the old 32 MiB total cap import with bounded memory.
  */
 public final class EpubReader {
-    /** Matches LocalBookImport 32 MiB cap (per ZIP entry and total uncompressed). */
+    /** Per-entry cap for retained text/metadata entries (legacy 32 MiB guard). */
     public static final int MAX_BYTES = 32 * 1024 * 1024;
+    /** Total retained (text + metadata + cover allowance) cap. */
+    public static final long MAX_RETAINED_BYTES = 512L * 1024 * 1024;
+    /** Total streamed cap, bounds zip-bomb work even for skipped entries. */
+    public static final long MAX_STREAM_BYTES = 2L * 1024 * 1024 * 1024;
+    /** Illustrations are skipped; only a small cover-candidate allowance is retained. */
+    public static final long MAX_RETAINED_IMAGE_BYTES = 8L * 1024 * 1024;
 
     private static final String TOO_LARGE = "file too large, max 32MB";
+    private static final String TOO_LARGE_RETAINED = "file too large, max 512MB";
+    private static final String TOO_LARGE_STREAM = "file too large, max 2048MB";
 
     private static final Pattern ENTITY_PATTERN =
             Pattern.compile("&(#x[0-9a-fA-F]+|#\\d+|[A-Za-z][A-Za-z0-9]+);");
@@ -151,19 +161,56 @@ public final class EpubReader {
      */
     public static Book readBook(InputStream source) throws Exception {
         Map<String, byte[]> files = new LinkedHashMap<>();
-        long totalUncompressed = 0L;
+        long totalRetained = 0L;
+        long totalStreamed = 0L;
+        long retainedImages = 0L;
         try (ZipInputStream zip = new ZipInputStream(source)) {
             ZipEntry entry;
             while ((entry = zip.getNextEntry()) != null) {
                 if (entry.isDirectory()) continue;
+                String name = normalize(entry.getName());
                 long declared = entry.getSize();
+                if (declared > 0) {
+                    totalStreamed += declared;
+                    if (totalStreamed > MAX_STREAM_BYTES) {
+                        throw new IllegalArgumentException(TOO_LARGE_STREAM);
+                    }
+                }
+                if (isImageName(name)) {
+                    // Illustrations dominate illustrated EPUBs; keep only a small
+                    // cover-candidate allowance so memory stays bounded by text.
+                    // Sequential ZIP reads may report size -1 (data descriptor), so
+                    // judge by actual bytes read, capped at the cover size.
+                    if (declared > MAX_COVER_BYTES
+                            || retainedImages + Math.max(declared, 0L) > MAX_RETAINED_IMAGE_BYTES) {
+                        zip.closeEntry();
+                        continue;
+                    }
+                    try {
+                        long[] imageTotal = new long[] { 0L };
+                        byte[] data = readBounded(zip, imageTotal, MAX_COVER_BYTES, MAX_COVER_BYTES);
+                        if (retainedImages + data.length <= MAX_RETAINED_IMAGE_BYTES) {
+                            retainedImages += data.length;
+                            files.put(name, data);
+                        }
+                    } catch (IllegalArgumentException oversizedImage) {
+                        // Image bigger than the cover allowance: skip, keep importing.
+                    }
+                    zip.closeEntry();
+                    continue;
+                }
+                if (!isHtml(name) && !isXmlName(name)) {
+                    // Fonts / css / js etc. are never needed for text extraction.
+                    zip.closeEntry();
+                    continue;
+                }
                 if (declared > MAX_BYTES) {
                     throw new IllegalArgumentException(TOO_LARGE);
                 }
-                long[] total = new long[] { totalUncompressed };
-                byte[] data = readAllBounded(zip, total);
-                totalUncompressed = total[0];
-                files.put(normalize(entry.getName()), data);
+                long[] total = new long[] { totalRetained };
+                byte[] data = readBounded(zip, total, MAX_BYTES, MAX_RETAINED_BYTES);
+                totalRetained = total[0];
+                files.put(name, data);
                 zip.closeEntry();
             }
         }
@@ -713,22 +760,42 @@ public final class EpubReader {
      * {@code totalUncompressed[0]} is updated with bytes read. Package-private for JVM tests.
      */
     static byte[] readAllBounded(InputStream input, long[] totalUncompressed) throws Exception {
+        return readBounded(input, totalUncompressed, MAX_BYTES, MAX_BYTES);
+    }
+
+    /**
+     * Read a ZIP entry body with explicit per-entry and running-total caps.
+     * {@code total[0]} is updated with bytes read. Package-private for JVM tests.
+     */
+    static byte[] readBounded(InputStream input, long[] total, long entryCap, long totalCap) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buffer = new byte[8192];
         int n;
         long entryBytes = 0L;
         while ((n = input.read(buffer)) != -1) {
             entryBytes += n;
-            if (entryBytes > MAX_BYTES) {
+            if (entryBytes > entryCap) {
                 throw new IllegalArgumentException(TOO_LARGE);
             }
-            long newTotal = totalUncompressed[0] + n;
-            if (newTotal > MAX_BYTES) {
-                throw new IllegalArgumentException(TOO_LARGE);
+            long newTotal = total[0] + n;
+            if (newTotal > totalCap) {
+                throw new IllegalArgumentException(totalCap <= MAX_BYTES ? TOO_LARGE : TOO_LARGE_RETAINED);
             }
-            totalUncompressed[0] = newTotal;
+            total[0] = newTotal;
             out.write(buffer, 0, n);
         }
         return out.toByteArray();
+    }
+
+    private static boolean isImageName(String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png")
+                || lower.endsWith(".gif") || lower.endsWith(".webp") || lower.endsWith(".bmp")
+                || lower.endsWith(".svg");
+    }
+
+    private static boolean isXmlName(String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".xml") || lower.endsWith(".opf") || lower.endsWith(".ncx");
     }
 }

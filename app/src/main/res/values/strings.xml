@@ -86,7 +86,7 @@
     <string name="search_local_ok_multi">已导入 %1$d 本</string>
     <string name="search_local_ok_multi_partial">已导入 %1$d 本，%2$d 本失败</string>
     <string name="search_local_fail">无法读取该文本文件</string>
-    <string name="search_local_file_too_large">文件超过 512MB 限制</string>
+    <string name="search_local_file_too_large">文件过大，超出导入限制</string>
     <string name="search_local_default_name">本地导入</string>
     <string name="search_local_author_epub">本地 EPUB</string>
     <string name="search_local_author_txt">本地 TXT</string>

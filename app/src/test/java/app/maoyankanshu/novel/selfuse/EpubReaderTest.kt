@@ -2,6 +2,7 @@ package app.maoyankanshu.novel.selfuse
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -534,6 +535,39 @@ class EpubReaderTest {
         assertEquals(0, book.outline[0].start)
         assertTrue(book.text.startsWith("第三章 重逢\n\n正文一。"))
         assertTrue(book.text.endsWith("无标题正文。"))
+    }
+
+    @Test
+    fun read_illustratedEpubSkipsImagesAndImports() {
+        val files = mutableListOf<Pair<String, ByteArray>>(
+            "META-INF/container.xml" to CONTAINER.toByteArray(StandardCharsets.UTF_8),
+            "OEBPS/content.opf" to """
+                <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                  <manifest>
+                    <item id="c1" href="chap1.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="img0" href="img0.png" media-type="image/png" properties="cover-image"/>
+                  </manifest>
+                  <spine><itemref idref="c1"/></spine>
+                </package>
+            """.trimIndent().toByteArray(StandardCharsets.UTF_8),
+            "OEBPS/chap1.xhtml" to "<h1>第一章 标题</h1><p>正文内容。</p>".toByteArray(StandardCharsets.UTF_8),
+        )
+        val png = ByteArray(1024 * 1024)
+        png[0] = 0x89.toByte(); png[1] = 'P'.code.toByte(); png[2] = 'N'.code.toByte(); png[3] = 'G'.code.toByte()
+        for (i in 0 until 40) files.add("OEBPS/img$i.png" to png)
+        files.add("OEBPS/font.ttf" to ByteArray(40 * 1024 * 1024))
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zip ->
+            for ((name, content) in files) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(content)
+                zip.closeEntry()
+            }
+        }
+        val book = EpubReader.readBook(ByteArrayInputStream(baos.toByteArray()))
+        assertTrue(book.text.contains("正文内容。"))
+        assertEquals(1, book.outline.size)
+        assertNotNull(book.coverImage)
     }
 
     private fun zipOf(files: List<Pair<String, String>>): ByteArray {

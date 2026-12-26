@@ -95,7 +95,9 @@ object LocalBookImport {
         var outline: List<EpubReader.OutlineEntry> = emptyList()
         try {
             if (epub) {
-                val book = EpubReader.readBook(boundedStream)
+                // EpubReader enforces its own retained/streamed caps and skips
+                // illustrations; the TXT byte cap must not apply to EPUB streams.
+                val book = EpubReader.readBook(stream)
                 content = book.text
                 // Prefer OPF dc:title / dc:creator when non-blank; else filename/default + authorEpub.
                 val embeddedTitle = book.title?.trim().orEmpty()
